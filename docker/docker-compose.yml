@@ -1,0 +1,81 @@
+version: '3.9'
+
+services:
+  # ─────────────────────────────────────────────
+  # Spring Boot API
+  # Build jar first: cd .. && mvn clean package -DskipTests
+  # ─────────────────────────────────────────────
+  api:
+    build:
+      context: ..               # project root (where target/ lives)
+      dockerfile: docker/Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      SPRING_PROFILES_ACTIVE: dev
+      DB_URL: jdbc:postgresql://postgres:5432/digitaladdress
+      DB_USERNAME: dakuser
+      DB_PASSWORD: dakpass
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      JWT_SECRET: dev-secret-change-in-production-at-least-32-characters-long
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: on-failure
+
+  # ─────────────────────────────────────────────
+  # PostgreSQL + PostGIS
+  # ─────────────────────────────────────────────
+  postgres:
+    image: postgis/postgis:15-3.3
+    environment:
+      POSTGRES_DB: digitaladdress
+      POSTGRES_USER: dakuser
+      POSTGRES_PASSWORD: dakpass
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dakuser -d digitaladdress"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─────────────────────────────────────────────
+  # Redis
+  # ─────────────────────────────────────────────
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+    command: >
+      redis-server
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --save ""
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─────────────────────────────────────────────
+  # React Admin Portal
+  # Build first: cd ../frontend && npm install && npm run build
+  # ─────────────────────────────────────────────
+  admin-portal:
+    build:
+      context: ../frontend      # frontend folder (where build/ lives)
+      dockerfile: Dockerfile
+    ports:
+      - "3000:80"
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+    driver: local

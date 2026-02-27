@@ -1,0 +1,201 @@
+# ──────────────────────────────────────────────
+# Namespace
+# ──────────────────────────────────────────────
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: digitaladdress-prod
+
+---
+# ──────────────────────────────────────────────
+# ConfigMap
+# ──────────────────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: digitaladdress-config
+  namespace: digitaladdress-prod
+data:
+  SPRING_PROFILES_ACTIVE: "prod"
+  REDIS_PORT: "6379"
+
+---
+# ──────────────────────────────────────────────
+# Deployment
+# ──────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: digitaladdress-api
+  namespace: digitaladdress-prod
+  labels:
+    app: digitaladdress-api
+    version: "1.0.0"
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: digitaladdress-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0   # Zero-downtime deployment
+  template:
+    metadata:
+      labels:
+        app: digitaladdress-api
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/actuator/prometheus"
+        prometheus.io/port: "8080"
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: digitaladdress-api
+                topologyKey: kubernetes.io/hostname
+      containers:
+        - name: api
+          image: digitaladdress/api:1.0.0
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8080
+              name: http
+          envFrom:
+            - configMapRef:
+                name: digitaladdress-config
+          env:
+            - name: DB_URL
+              valueFrom:
+                secretKeyRef:
+                  name: digitaladdress-secrets
+                  key: db-url
+            - name: DB_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: digitaladdress-secrets
+                  key: db-username
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: digitaladdress-secrets
+                  key: db-password
+            - name: REDIS_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: digitaladdress-secrets
+                  key: redis-host
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: digitaladdress-secrets
+                  key: jwt-secret
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "500m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8080
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 10"]  # Allow connections to drain
+
+---
+# ──────────────────────────────────────────────
+# Service
+# ──────────────────────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: digitaladdress-api-svc
+  namespace: digitaladdress-prod
+spec:
+  selector:
+    app: digitaladdress-api
+  ports:
+    - port: 80
+      targetPort: 8080
+      name: http
+  type: ClusterIP
+
+---
+# ──────────────────────────────────────────────
+# HorizontalPodAutoscaler
+# ──────────────────────────────────────────────
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: digitaladdress-api-hpa
+  namespace: digitaladdress-prod
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: digitaladdress-api
+  minReplicas: 3
+  maxReplicas: 20
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 75
+
+---
+# ──────────────────────────────────────────────
+# Ingress (NGINX)
+# ──────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: digitaladdress-ingress
+  namespace: digitaladdress-prod
+  annotations:
+    kubernetes.io/ingress.class: "nginx"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    nginx.ingress.kubernetes.io/rate-limit: "100"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+spec:
+  tls:
+    - hosts:
+        - api.digitaladdress.ke
+      secretName: digitaladdress-tls
+  rules:
+    - host: api.digitaladdress.ke
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: digitaladdress-api-svc
+                port:
+                  number: 80
